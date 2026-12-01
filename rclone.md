@@ -1,97 +1,133 @@
-# rclone 備份規劃摘要（W11 → Pulsed Media）
+# Windows 11 + rclone + Pulsed Media（PM）+ HostBrr 加密備份：技術摘要（更新至 2026-12-01）
 
-查證依據：rclone 官方文件與原始碼（master），2026-12-01。rclone 1.76.0 的實際行為以實測為準。
+## 1. 目標與架構
+- 目標：私人資料（照片、影片、文件等）加密後，在兩家雲端各保存一份加密副本。
+- 架構（已決定，不擅自更改）：
+  - 第一階段：Windows 11 以 rclone crypt 本機加密 → 上傳到 PM
+  - 第二階段：PM 上的 rclone 直接複製已加密的檔案 → HostBrr（HB）；PM 不解密、不重新加密
+  - 第三階段：外接硬碟離線副本（最後做，不跟隨雲端自動刪除）
+- 兩階段都用 sync（新增、修改、刪除都會反映到目的地）。每次由使用者手動啟動；不用排程、不用 Union、不讓家裡同時上傳兩家雲端。
+- 正式來源：`D:\CloudUpload`（尚未同步）。測試來源：`C:\rclone-test`（5 個檔案，約 13.7 MB）。
 
-## 1. 目標與範圍
-- 把 D 槽的備份資料加密後上傳 PM，作為異地冷儲存。PM 只存密文，但看得到檔案數量、大小與時間。
-- 只做「D:\CloudUpload → PM」這一段。
-- 不含：E/F 等原始硬碟（篩選後才移入 D）、外接硬碟（之後再議）、HostBrr（已決定暫不使用）。
+## 2. 目前進度
+| 項目 | 狀態 |
+|---|---|
+| SSH 登入 PM | 已可登入；先前首次失敗原因未確定，使用者不追究 |
+| W11 rclone | 已安裝，v1.76.0 |
+| remote pm-raw（SFTP） | 完成；`rclone lsd` 正常 |
+| host key 固定（pm-raw） | 已執行 `--sftp-pin-host-key`；指紋比對結果未回報 |
+| remote pm-crypt（crypt） | 完成 |
+| rclone.conf 備份 | 已備份；存放位置未記錄 |
+| 第一階段測試 | 新增、修改、刪除、改名、內容比對均通過（測試資料範圍） |
+| 還原測試 | 未做 |
+| rclone.conf 加密 | 未做 |
+| 正式同步 `D:\CloudUpload` | 未做 |
+| 第二階段（PM → HB） | 未開始 |
 
-## 2. 已確認的條件
-- W11；rclone 1.76.0（winget 安裝，環境變數已設定）。
-- D：單顆實體硬碟。`D:\CloudUpload` 已建立且為空（測試前不放資料）。
-- PM：SFTP 主機 `le4-0-104-221mawinor.pulsedmedia.com`，port 22，帳號 `vigor`。`EncryptedBackup` 已建立，目前沒有任何檔案。
-- 資料量約 700–800 GB，分 1 個月以上逐步移入 D，不一次上傳。
-- 上傳頻寬：扣掉必要用量後約 30 Mbps（假設為 Mbit/s）。
+## 3. 環境與設定
+- 本機：Windows 11 Pro，使用者 x1oa0。
+- rclone.conf：`C:\Users\x1oa0\AppData\Roaming\rclone\rclone.conf`，內含 pm-raw、pm-crypt 兩個 remote。
+  - 【官方】若 rclone.exe 同資料夾也有 rclone.conf，rclone 會優先讀取它。`rclone config file` 可確認實際使用的檔案。
+- PM：主機 `le4-0-104-221mawinor.pulsedmedia.com`，帳號 `vigor`，port 22。
+  - 主機金鑰（ED25519）SHA256 指紋（ssh 首次連線時顯示）：`SHA256:freaLpjzfakGTYJrV7IHN6T/O1hqd/pZWvnDNciRp6Q`
+  - 登入帳號不是 root。PM 的絕對路徑未確認，不要假設為 `/root`。
+  - pm-raw 根目錄看到的內容，應為 PM 帳號的 home【推論，未確認】。home 內已有其他資料（www、data、torrent、.config 等），本備份只使用 `EncryptedBackup`。
+  - `EncryptedBackup`：今天（2026-12-01）建立，目前內含測試資料夾（名稱已加密）。
+- remote 設定（指令統一用小寫）：
+  - `pm-raw`：type = sftp；host = 上述主機；user = vigor；port = 22；認證 = 密碼（依設定步驟）；密碼以混淆形式存於 rclone.conf；`host_keys` 由 `--sftp-pin-host-key` 寫入（應存在，待確認）。
+  - `pm-crypt`：type = crypt；remote = `pm-raw:EncryptedBackup`；filename_encryption = standard；directory_name_encryption = true；password 與 password2（salt）已設定，值不記錄於此。
 
-## 3. 尚未確認
-- PM 登入方式：密碼，或 SSH 金鑰（只提供檔案路徑，不貼內容）。
-- `vigor` 是否有 shell；`md5sum`、`sha1sum` 是否存在。
-- PM 方案總容量（`_backup` 也會占空間）。
-- PM 服務條款（ToS／AUP）是否已自行閱讀。
-- D 盤的磁碟代號是否固定。
+## 4. 第一階段測試結果（測試資料：`C:\rclone-test`）
+| 測試 | 結果 |
+|---|---|
+| `rclone lsd pm-raw:` | 正常 |
+| `rclone check`（無 --download） | 0 differences、5 matching files；但 5 個雜湊無法檢查（crypt 不保存 hash），內容未驗證 |
+| `rclone check --download` | 0 differences、5 matching files；內容比對通過 |
+| 第一次 dry run | 出現 2 上傳、2 刪除，與預期不符。原因是使用者把 `hydra.json` 改名為 `tokyo.json`，並自行刪除 exe（已確認） |
+| 正式 sync（新增、改名、刪除） | 新增 `4561230.txt`；`tokyo.json` 以「上傳新檔＋刪除舊檔」處理；`hydra.json` 與 exe 從 PM 刪除（exe 為使用者自行刪除後同步） |
+| 修改同名檔案（`4561230.txt` 新增文字） | 只傳這一個檔案（`Copied (replaced existing)`）；`check --download` 0 differences、5 matching files |
+| `rclone ls pm-crypt:test` | 顯示解密後的正確檔名 |
+| PM 上的 `EncryptedBackup` | 只看到加密後的資料夾名稱，內含加密檔案，檔名不可讀 |
 
-## 4. 架構與設定
-- `PM-RAW`（SFTP）：host、port 22、user `vigor`。
-  - `known_hosts_file` = `C:\Users\<帳號>\.ssh\known_hosts`（建議必設；rclone 預設不驗證主機金鑰）。
-  - `shell_type`、`md5sum_command`、`sha1sum_command` 留空（自動偵測）。
-  - `set_modtime` 預設 true；若 PM 不允許設定修改時間，改為 false。
-- `PM-CRYPT`（crypt 加密層）：remote = `PM-RAW:EncryptedBackup`；filename_encryption = standard；directory_name_encryption = true；password 與 password2（salt）以 `g` 產生，離線保存，上傳後不可更改。
-- 目的地：`PM-CRYPT:CloudUpload`。
-- 舊版本：`PM-CRYPT:_backup/<yyyy-MM-dd_HHmmss>`，每次執行用新資料夾。與目的地同一 remote，且不重疊。
+## 5. 操作重點與踩過的坑
+- sync 會讓目的地與來源一致。本機刪除、改名（視為刪舊檔＋傳新檔）都會同步刪除 PM 上的檔案。本次測試已確認這點。
+- 正式 sync 前一定先 dry run（`--dry-run -v`）。結果與預期不符時，先停止，檢查本機實際狀態。
+- 目的地範圍：`pm-crypt:test` 只影響 test；`pm-crypt:` 是整個 `EncryptedBackup`；不要把 `pm-raw:` 根目錄當目的地。
+- `check --download` 會讀取兩邊全部資料。資料量大時，時間與流量成本都高，要先估算。
+- 第二階段也是 sync。PM 上的誤刪或損毀，會傳到 HostBrr。
 
-## 5. 同步指令
-- 一次性準備：`New-Item -ItemType Directory -Force C:\rclone-logs`
-- `--bwlimit 3M` = 3 MiB/s ≈ 25.2 Mbps。bwlimit 單位是 bytes/s，且同時限制上傳與下載。
-- 每次先 dry-run（試跑）；正式執行時移除 `--dry-run`，並重新執行第一行產生 `$bk`。
+## 6. 安全規則
+- **rclone.conf 是機密。** PM 密碼、crypt 的 password 與 password2（salt）都以 obscure 形式存在其中。【官方】obscure 不是安全加密，rclone 可以還原。拿到此檔的人可以還原出 crypt 的密碼與 salt；若同時能取得 PM 上的加密檔，就能解密。
+  - 不放在 PM、HostBrr、雲端或同步資料夾。
+  - 不要把 rclone.conf 的內容貼到任何聊天室。
+  - 建議加上 rclone 設定檔加密（見待辦 2）。
+- **crypt 的 password 與 salt** 要獨立保存在 W11 與 PM 以外的地方。【官方】沒有設定檔時，只要記得密碼（與自訂 salt），就能重建設定並存取資料。遺失則無法依此方式存取（推論）。
+- **不要更改已用於加密資料的 crypt 密碼。** 【官方】改掉後，舊資料無法解密。若密碼或設定檔外洩，官方建議用新密碼重新加密並上傳全部資料。
+- PM 不取得 crypt 的密碼或 salt，不解密、不重新加密。第二階段的來源必須是 PM 上的密文目錄（本機路徑），不能是 crypt remote。
+- 第二階段完成後，PM 的 rclone.conf 會含 HostBrr 的憑證，同樣需要保護。PM 的管理者理論上可讀取此檔（推論）。
+- **SFTP host key：** rclone 的 pin 屬於首次信任（TOFU），首次連線未經驗證。【官方】不要把 `pin_host_key = true` 長期寫在設定檔。rclone 的 host_keys 與 ssh 的 known_hosts 各自獨立。
+- **隱私限制：** 檔名、資料夾名與內容已加密，但 PM 仍可看到檔案大小、修改時間（rclone 不加密這兩項）、檔案數量（可推算）、帳號活動與連線 IP。
+- 不使用 Union；不讓家裡網路同時上傳兩家雲端。
 
+## 7. 待辦（建議順序）
+1. **還原測試。** `rclone copy pm-crypt:test C:\rclone-restore`（新資料夾，不要覆蓋 `C:\rclone-test`）。開啟幾個檔案確認可正常使用。這一步模擬實際還原流程。
+2. **rclone.conf 加密（建議）。** 執行 `rclone config`，選 `s`（Set configuration password），再選 `a`；或使用 `rclone config encryption set`。
+   - 代價是多一組必須記住的密碼。啟用後，每次執行 rclone 都要輸入密碼；遺失密碼無法復原設定檔（官方說明）。
+   - `RCLONE_CONFIG_PASS` 環境變數可免輸入，但官方只建議在環境安全時使用。
+   - 完成後，重新備份加密後的 rclone.conf，並刪除舊的未加密備份。
+3. **host key 指紋比對。** 目的是確認 rclone 固定的金鑰與 ssh 首次看到的是同一把。
+   - 方法 A：若還留有第一次 `--sftp-pin-host-key` 的輸出，比對其中的 SHA256 指紋。
+   - 方法 B：複製 rclone.conf 中 `[pm-raw]` 的 `host_keys` 那一行（格式為 `ssh-ed25519 AAAA...`，內容是完整公鑰，不是指紋）存成暫存檔，執行 `ssh-keygen -lf 暫存檔`（標準 OpenSSH 指令，本次未實測），比對輸出的 SHA256。
+   - 相同只代表兩次看到的是同一把金鑰，不能證明它是 PM 的主機。如可行，向 PM 客服帶外確認。
+   - 不相同：停止，先向 PM 客服確認。
+4. **`--backup-dir` 測試（用 test 資料）。**
+   - 修改 test 中的一個檔案，`--backup-dir` 指向另一個目錄，先 dry run，再執行。
+   - 確認被覆蓋的舊版本是否出現在備份目錄。
+   - 官方文件未提到自動清理，舊版本會持續占用空間，需自行管理。
+   - 可再研究 `--max-delete` 之類限制單次刪除數量的旗標（本次未查證，使用前須確認語法與行為）。
+5. **正式同步前的決定。**
+   - 來源：`D:\CloudUpload`（先確認內容完整）。
+   - 目的地（尚未決定）：
+     - `pm-crypt:`（根目錄）：第二階段來源最單純，EncryptedBackup 只放正式備份。但 test 會因不在來源中而被 sync 刪除；若要清除，先 `rclone ls pm-crypt:test` 確認，再 `rclone purge pm-crypt:test`（不可逆）。`--backup-dir` 需用 filter 排除。
+     - `pm-crypt:某子資料夾`：不影響 test，但 test 仍留在 EncryptedBackup 內，第二階段會一起複製到 HostBrr，需另外清理。
+   - 順序：dry run → 正式 sync → `check --download` 驗證。
+6. **完整性驗證。** 【官方】crypt 頁建議用 `rclone cryptcheck` 檢查加密遠端，而非 `rclone check`。cryptcheck 能否用於 PM-RAW，尚未查證。目前以 `check --download` 做內容比對。
+7. **PM 前置確認（第二階段）。** `rclone version`（是否已安裝、版本）；`echo $HOME` 與 `pwd`（EncryptedBackup 的絕對路徑）；是否允許對外連線到 HostBrr；有無流量限制。
+8. **HostBrr 客服確認。** 是否支援 SFTP；hostname、port、帳號方式；是否允許從 PM 連線；流量限制。若不支援 SFTP，確認 explicit FTPS。原摘要有英文問題範本。
+9. **第二階段測試（PM → HostBrr）。** 在 PM 設定 `hb-raw`，先用小量資料。先 dry run，再 sync。確認 HostBrr 上是密文，且 PM 只複製密文。一致性驗證方式待定。
+10. **第三階段。** 第一、二階段完成並確認後，另外複製一份到外接硬碟，檢查後離線保存。
+
+## 8. 未確認或未查證
+- 先前 ssh 首次連線為何在密碼提示前中斷：未確定。
+- PM 上是否已安裝 rclone、版本、EncryptedBackup 的絕對路徑：未確認。
+- HostBrr 是否支援 SFTP、hostname、port、流量限制：未確認。
+- `--backup-dir` 與 crypt 的相容性：未實測。
+- cryptcheck 在 PM-RAW 上能否使用：未查證。
+- host key 指紋比對結果：未回報。
+- rclone.conf 備份的存放位置：未記錄。需確認不在 PM、HostBrr 或雲端明文。
+- 早期對話提過的 OpenSSH 預設數值（密碼嘗試次數、登入寬限時間）未經查證，不作為事實使用。
+
+## 9. 協作偏好
+- 使用繁體中文（台灣用語）；先結論，再說明原因。
+- 一步一步進行，每步先回報結果再進行下一步；不要一次丟出大量指令。
+- 正式 sync 前必須先 dry run；結果不符預期時先停止。
+- 不擅自改變已確定的架構；不無故增加複雜度，但刪除與安全風險要事先提醒。
+- 指令中的 remote 名稱用小寫（`pm-raw`、`pm-crypt`）。
+- Linux 編輯器用 vim；Linux 路徑以實際帳號為準。
+- 不做自動排程，不用 Windows 工作排程器。
+
+## 10. 常用指令
 ```powershell
-$bk = Get-Date -Format 'yyyy-MM-dd_HHmmss'
-rclone sync "D:\CloudUpload" "PM-CRYPT:CloudUpload" --backup-dir "PM-CRYPT:_backup/$bk" --max-delete 20 --bwlimit 3M -v --log-file "C:\rclone-logs\sync-${bk}.log" --dry-run
+# 確認實際使用的設定檔
+rclone config file
+# 列出 PM 上的原始（加密）目錄，唯讀
+rclone lsd pm-raw:
+# 列出解密後的檔名，唯讀
+rclone ls pm-crypt:test
+# 正式同步前：只顯示動作，不執行
+rclone sync C:\rclone-test pm-crypt:test --dry-run -v
+# 確認 dry run 無誤後才執行
+rclone sync C:\rclone-test pm-crypt:test -v
+# 內容比對（會用 MD5 做比對）
+rclone cryptcheck C:\rclone-test pm-crypt:test
 ```
-
-- 結束碼：0 成功；8 表示達到 `--max-transfer`（目前未使用）；其他非 0 要看日誌。
-- 日誌含路徑與檔名，不要公開分享。
-
-## 6. 刪除保護
-- 來源已刪除的檔案：移到 `_backup`，並計入 `--max-delete`（依程式路徑推論，待測）。
-- 修改的檔案：舊版本移到 `_backup`。推論不計入 `--max-delete`，因此大量修改不受上限限制（待測）。
-- 同一路徑的既有檔案會被覆寫，所以每次要用新資料夾。
-- sync 過程若有錯誤，預設不執行刪除。
-- 超過 `--max-delete` 會中止並回報 fatal error。上限目前設 20，之後依實際需求調整。
-- 必須確認伺服器端搬移有生效：`-v` 日誌應出現 `Moved (server-side)`；測試時加 `-vv`，確認沒有 `Can't move, switching to copy`。
-
-## 7. 風險
-- D 是單顆硬碟，沒有冗餘；PM 是唯一異地副本。
-- 把 E 的原件移到 D 後，在 PM 驗證完成前，D 是唯一本地副本。建議先複製，驗證後才處理原件（建議）。
-- 上傳中斷（Ctrl+C、斷網、斷電、休眠）可能在最終路徑留下不完整檔案；下次 sync 會把它移到 `_backup`，浪費空間（推論，待測）。上傳期間避免電腦睡眠。
-- 重新命名或搬移 D 內的資料夾 = 刪除 ＋ 重新上傳（未啟用 `--track-renames`）。
-- 全量 `--download` 驗證會下載全部資料，需先確認 PM 流量條款。
-- `rclone.conf` 的密碼只是混淆，不是加密，視為機密。
-- 建議定期檢查 D 的 SMART 健康狀態（建議）。
-
-## 8. 驗證
-- 首選：`rclone cryptcheck "D:\CloudUpload" "PM-CRYPT:CloudUpload"`。crypt 本身不提供 hash，需要 PM 能執行 md5sum 或 sha1sum。PM 端計算 hash，不需下載全部資料；但本機會讀取全部檔案，耗時較長。
-- 無 hash 時：`rclone check "D:\CloudUpload" "PM-CRYPT:CloudUpload" --download`（全量下載，成本高）。
-- 還原測試：從 PM 還原到臨時資料夾，再用 `rclone check` 與原始資料本地比對。
-- 每批上傳後再 dry-run 一次，應為零傳輸。
-
-## 9. 測試計畫（建議與正式資料分開）
-- 來源 `D:\rclone-test`，目的地 `PM-CRYPT:test`，備份 `PM-CRYPT:test_backup/<ts>`。
-1. 上傳含中文、長檔名（接近 143 字元）、巢狀資料夾與 1–2 GB 大檔的測試資料，量測速度。
-2. 第二次 dry-run 應為零傳輸（確認修改時間正常）。
-3. 修改一個檔案：舊版本應出現在 `test_backup`，日誌有 `Moved (server-side)`，沒有 `switching to copy`。
-4. 刪除 2 個檔案，`--max-delete 1`：確認超限中止與實際結果。
-5. 空來源測試（模擬誤清空）：來源改為空資料夾，`--max-delete` 小於檔案數，確認會中止。
-6. 中斷測試：上傳大檔途中 Ctrl+C，續跑後檢查 `test_backup` 是否出現不完整版本。
-7. 驗證與還原（第 8 節）。
-8. 清理：確認路徑後才 `rclone purge` 兩個測試路徑。
-- 全部通過後，才把資料移入 `D:\CloudUpload`。
-
-## 10. 每批正式流程
-1. 從其他硬碟「複製」一批到 `D:\CloudUpload`。不要用 robocopy 的 `/MIR` 或 `/PURGE`，它們會刪除目的地多出的檔案。
-2. dry-run，檢查傳輸與刪除數量。
-3. 正式 sync（`--bwlimit 3M`）。
-4. 再 dry-run 一次，應為零傳輸。
-5. 驗證本批。
-6. 通過後才處理原件（建議）。
-7. 定期檢查 `_backup` 的大小與內容。清理前先列出路徑，確認後才 purge。
-
-## 11. 暫不採用
-- `--track-renames`：crypt 無 hash，需改用其他策略，待測。
-- `--max-transfer`：會立即中止所有傳輸，可能留下未完成檔案，待測。
-- 外接硬碟、HostBrr、restic／borg。若 backup-dir 測試失敗，再由你決定是否改架構。
-
-## 12. 續聊協作
-- 一次一步。sync、purge 等危險操作先 dry-run 或先列出路徑。
-- 不要在聊天室貼密碼、私鑰、rclone.conf、password 或 salt。
