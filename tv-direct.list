@@ -20,7 +20,7 @@ DOMAIN,term.ptt.cc
 # DOMAIN-SUFFIX,finalaa.win
 
 # time
-# DEST-PORT,123
+DEST-PORT,123
 
 # 變IP的蘋果會一直被擋掉
 # DOMAIN,tether.edge.apple
